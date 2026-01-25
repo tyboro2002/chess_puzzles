@@ -1,3 +1,5 @@
 chess
 requests
 pygame
+datasets
+pillow

@@ -2,6 +2,14 @@ import pygame
 import chess
 import os
 
+from datasets import load_dataset
+import pandas as pd
+
+OPENING = "London System"  # "Sicilian Defense"
+MODE_PUZZLE = "Puzzle Mode"
+MODE_OPENING = "Opening Drill"
+MODES = [MODE_PUZZLE, MODE_OPENING]
+
 # extra constants
 MIN_MOVES = 1
 MAX_MOVES = 7
@@ -91,9 +99,21 @@ class ChessGUI:
     """GUI for the chess puzzle using Pygame."""
 
     def __init__(self):
+        self.opening = OPENING
         pygame.init()
         self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
         pygame.display.set_caption("Chess Puzzle Trainer")
+
+        # Opening
+        self.ds = None
+        self.df = None
+        self.filtered_moves = None
+        # Load the dataset immediately to avoid lag later
+        print("Loading openings dataset...")
+        self.ds = load_dataset("Lichess/chess-openings", split="train")
+        self.df = pd.DataFrame(self.ds)
+        self.filtered_moves = self.get_variations(self.opening)
+        print("Ready!")
 
         # Fonts
         self.font_large = pygame.font.Font(None, LARGE)
@@ -122,16 +142,50 @@ class ChessGUI:
         self.hint_piece_square = None  # Store square to highlight when hint is requested
         self.puzzle_depth = DEFAULT_MOVES  # Default puzzle depth (moves back from checkmate)
 
+        self.current_mode_index = 0
+
         # Button rectangles
-        self.hint_button = pygame.Rect(BOARD_SIZE + BOARD_TO_BUTTONS, 200, 260, 50)
-        self.solution_button = pygame.Rect(BOARD_SIZE + BOARD_TO_BUTTONS, 270, 260, 50)
+        self.mode_button = pygame.Rect(BOARD_SIZE + BOARD_TO_BUTTONS, 200, 260, 50)
+        self.quit_button = pygame.Rect(BOARD_SIZE + BOARD_TO_BUTTONS, 270, 260, 50)
         self.next_button = pygame.Rect(BOARD_SIZE + BOARD_TO_BUTTONS, 340, 260, 50)
-        self.quit_button = pygame.Rect(BOARD_SIZE + BOARD_TO_BUTTONS, 410, 260, 50)
+        self.hint_button = pygame.Rect(BOARD_SIZE + BOARD_TO_BUTTONS, 410, 260, 50)
+        self.solution_button = pygame.Rect(BOARD_SIZE + BOARD_TO_BUTTONS, 480, 260, 50)
 
         # Depth control rectangles
         self.depth_slider_rect = pygame.Rect(BOARD_SIZE + BOARD_TO_BUTTONS, BOARD_SIZE + 50, 260, 10)
         self.depth_minus_button = pygame.Rect(BOARD_SIZE + BOARD_TO_BUTTONS, BOARD_SIZE + 20, 40, 25)
         self.depth_plus_button = pygame.Rect(BOARD_SIZE + 240, BOARD_SIZE + BOARD_TO_BUTTONS, 40, 25)
+
+    def get_variations(self, opening_name):
+        # Filter for a specific opening family
+        return self.df[self.df['name'].str.contains(opening_name, case=False)]
+
+    def cycle_mode(self):
+        """Cycle to the next available game mode."""
+        self.current_mode_index = (self.current_mode_index + 1) % len(MODES)
+        current_mode = MODES[self.current_mode_index]
+
+        # Reset board state for the new mode
+        self.board = chess.Board()
+        self.move_index = 0
+        self.puzzle_solved = False
+        self.message = f"Switched to {current_mode}"
+        self.message_color = HINT_MOVE_COLOR
+
+        # In opening mode, prepare a random line immediately
+        if current_mode == MODE_OPENING:
+            self.prepare_opening_line()
+        return current_mode
+
+    def prepare_opening_line(self):
+        """Pick a random variation from the filtered list and set it as the 'solution'."""
+        if self.filtered_moves is not None and not self.filtered_moves.empty:
+            random_row = self.filtered_moves.sample(n=1).iloc[0]
+            uci_moves = random_row['uci'].split()
+            # Convert UCI strings to chess.Move objects
+            self.solution = [chess.Move.from_uci(m) for m in uci_moves]
+            self.game_info = {'white': random_row['name'], 'black': 'Theory'}
+            self.message = f"Drill: {random_row['name']}"
 
     def set_puzzle(self, board, solution, game_info=None):
         """Set a new puzzle."""
@@ -240,18 +294,45 @@ class ChessGUI:
         info_panel = pygame.Rect(BOARD_SIZE, 0, 300, WINDOW_HEIGHT)
         pygame.draw.rect(self.screen, BG_COLOR, info_panel)
 
-        # Title
-        title = self.font_medium.render("Chess Puzzle", True, TEXT_COLOR)
+        # Draw Mode Toggle Button
+        current_mode_text = f"Mode: {MODES[self.current_mode_index]}"
+        self.draw_button(self.mode_button, current_mode_text, mouse_pos)
+
+        # Change title based on mode
+        title_text = MODES[self.current_mode_index]
+        title = self.font_medium.render(title_text, True, TEXT_COLOR)
         self.screen.blit(title, (BOARD_SIZE + BOARD_TO_BUTTONS, 20))
 
         # Turn indicator
-        turn_text = "White to move" if self.board.turn == chess.WHITE else "Black to move"
-        turn_surf = self.font_small.render(turn_text, True, TEXT_COLOR)
-        self.screen.blit(turn_surf, (BOARD_SIZE + BOARD_TO_BUTTONS, 60))
+        if MODES[self.current_mode_index] == MODE_PUZZLE:
+            turn_text = "White to move" if self.board.turn == chess.WHITE else "Black to move"
+            turn_surf = self.font_small.render(turn_text, True, TEXT_COLOR)
+            self.screen.blit(turn_surf, (BOARD_SIZE + BOARD_TO_BUTTONS, 60))
+
+        if MODES[self.current_mode_index] == MODE_OPENING:
+            opening_text = self.opening
+            opening_surf = self.font_small.render(opening_text, True, TEXT_COLOR)
+            self.screen.blit(opening_surf, (BOARD_SIZE + BOARD_TO_BUTTONS, 60))
 
         # Game information
         y_offset = 90
-        if self.game_info:
+        if MODES[self.current_mode_index] == MODE_OPENING:
+            # Display the number of variations found in the dataset
+            line_count = len(self.filtered_moves) if self.filtered_moves is not None else 0
+            count_text = self.info_font.render(f"Variations found: {line_count}", True, INFO_COLOR)
+            self.screen.blit(count_text, (BOARD_SIZE + BOARD_TO_BUTTONS, y_offset))
+            y_offset += 25
+
+            # Display the name of the current line being practiced
+            if self.game_info and 'white' in self.game_info:
+                line_name = self.game_info['white']
+                # Wrap or truncate if the name is too long
+                if len(line_name) > 25:
+                    line_name = line_name[:22] + "..."
+                name_text = self.info_font.render(f"Current: {line_name}", True, TEXT_COLOR)
+                self.screen.blit(name_text, (BOARD_SIZE + BOARD_TO_BUTTONS, y_offset))
+
+        elif self.game_info and MODES[self.current_mode_index] == MODE_PUZZLE:
 
             # Draw players
             white_player = self.game_info.get('white', 'Unknown')
@@ -286,13 +367,17 @@ class ChessGUI:
                 y_offset += 25
 
         # Buttons
-        self.draw_button(self.hint_button, "Hint", mouse_pos)
-        self.draw_button(self.solution_button, "Show Solution", mouse_pos)
-        self.draw_button(self.next_button, "Next Puzzle", mouse_pos)
         self.draw_button(self.quit_button, "Quit", mouse_pos)
+        if MODES[self.current_mode_index] == MODE_PUZZLE:
+            self.draw_button(self.hint_button, "Hint", mouse_pos)
+            self.draw_button(self.solution_button, "Show Solution", mouse_pos)
+            self.draw_button(self.next_button, "Next Puzzle", mouse_pos)
+        # Show 'Next Line' button when in Opening Mode
+        if MODES[self.current_mode_index] == MODE_OPENING:
+            self.draw_button(self.next_button, "Next Line", mouse_pos)
 
         # Message area
-        msg_y = 480
+        msg_y = 550
         if self.message:
             # Word wrap the message
             words = self.message.split()
@@ -319,7 +404,8 @@ class ChessGUI:
         self.screen.blit(self.font_small.render(status_text, True, TEXT_COLOR), (20, BOARD_SIZE + 40))
 
         # Draw depth controls
-        self.draw_depth_controls(mouse_pos)
+        if MODES[self.current_mode_index] == MODE_PUZZLE:
+            self.draw_depth_controls(mouse_pos)
 
     def draw_depth_controls(self, mouse_pos):
         """Draw puzzle depth controls."""
@@ -349,24 +435,35 @@ class ChessGUI:
         x, y = pos
 
         # Check button clicks
-        if self.hint_button.collidepoint(pos):
+        if self.hint_button.collidepoint(pos) and MODES[self.current_mode_index] == MODE_PUZZLE:
             self.show_hint()
             return
-        elif self.solution_button.collidepoint(pos):
+        elif self.solution_button.collidepoint(pos) and MODES[self.current_mode_index] == MODE_PUZZLE:
             self.show_solution()
             return
         elif self.next_button.collidepoint(pos):
+            if MODES[self.current_mode_index] == MODE_OPENING:
+                self.board = chess.Board()
+                self.move_index = 0
+                self.puzzle_solved = False
+                self.prepare_opening_line()
+                self.hint_move = None
+                self.hint_piece_square = None
+                return 'refresh'  # Changed from None to 'refresh'
             return 'next'
         elif self.quit_button.collidepoint(pos):
             return 'quit'
-        elif self.depth_minus_button.collidepoint(pos):
+        elif self.depth_minus_button.collidepoint(pos) and MODES[self.current_mode_index] == MODE_PUZZLE:
             if self.puzzle_depth > MIN_MOVES:
                 self.puzzle_depth -= 1
             return
-        elif self.depth_plus_button.collidepoint(pos):
+        elif self.depth_plus_button.collidepoint(pos) and MODES[self.current_mode_index] == MODE_PUZZLE:
             if self.puzzle_depth < MAX_MOVES:
                 self.puzzle_depth += 1
             return
+        elif self.mode_button.collidepoint(pos):
+            new_mode = self.cycle_mode()
+            return f'change_to_{new_mode}'  # Return string to main loop to handle data loading
 
         # Check board clicks
         if x < BOARD_SIZE and y < BOARD_SIZE:
@@ -443,24 +540,44 @@ class ChessGUI:
             self.message_color = CORRECT_COLOR
 
             # Check if puzzle is solved
-            if self.move_index >= len(self.solution):
-                self.message = "PUZZLE SOLVED! Checkmate!"
-                self.message_color = CORRECT_COLOR
-                self.puzzle_solved = True
-            elif self.move_index < len(self.solution):
-                # Make opponent's move
-                pygame.time.wait(500)
-                opponent_move = self.solution[self.move_index]
-                opponent_san = self.board.san(opponent_move)
-                self.board.push(opponent_move)
-                self.move_index += 1
-                self.message = f"Opponent plays: {opponent_san}"
-                self.message_color = TEXT_COLOR
-
+            if MODES[self.current_mode_index] == MODE_PUZZLE:
                 if self.move_index >= len(self.solution):
                     self.message = "PUZZLE SOLVED! Checkmate!"
                     self.message_color = CORRECT_COLOR
                     self.puzzle_solved = True
+                elif self.move_index < len(self.solution):
+                    # Make opponent's move
+                    pygame.time.wait(500)
+                    opponent_move = self.solution[self.move_index]
+                    opponent_san = self.board.san(opponent_move)
+                    self.board.push(opponent_move)
+                    self.move_index += 1
+                    self.message = f"Opponent plays: {opponent_san}"
+                    self.message_color = TEXT_COLOR
+
+                    if self.move_index >= len(self.solution):
+                        self.message = "PUZZLE SOLVED! Checkmate!"
+                        self.message_color = CORRECT_COLOR
+                        self.puzzle_solved = True
+            elif MODES[self.current_mode_index] == MODE_OPENING:
+                if self.move_index >= len(self.solution):
+                    self.message = "OPENING LINE DONE!"
+                    self.message_color = CORRECT_COLOR
+                    self.puzzle_solved = True
+                elif self.move_index < len(self.solution):
+                    # Make opponent's move
+                    pygame.time.wait(500)
+                    opponent_move = self.solution[self.move_index]
+                    opponent_san = self.board.san(opponent_move)
+                    self.board.push(opponent_move)
+                    self.move_index += 1
+                    self.message = f"Opponent plays: {opponent_san}"
+                    self.message_color = TEXT_COLOR
+
+                    if self.move_index >= len(self.solution):
+                        self.message = "OPENING LINE DONE!"
+                        self.message_color = CORRECT_COLOR
+                        self.puzzle_solved = True
         else:
             # Show hint by highlighting the expected move
             self.hint_move = expected_move
@@ -530,6 +647,8 @@ class ChessGUI:
                         return 'next'
                     elif result == 'quit':
                         return 'quit'
+                    elif result == 'refresh':
+                        break
                 elif event.type == pygame.MOUSEBUTTONUP:
                     self.handle_mouse_up(event.pos)
                 elif event.type == pygame.MOUSEMOTION:

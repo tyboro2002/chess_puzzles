@@ -148,9 +148,9 @@ def main():
 
     # List of top grandmasters from chess.com
     grandmasters = [
-        'magnuscarlsen',
-        'hikaru',
-        'fabianocaruana',
+        # 'magnuscarlsen',
+        # 'hikaru',
+        # 'fabianocaruana',
         'tyboverslype'
     ]
 
@@ -159,7 +159,7 @@ def main():
     print("Downloading games from top grandmasters...")
 
     # Download and filter games
-    games = generator.download_grandmaster_games(grandmasters, num_months=2)
+    games = generator.download_grandmaster_games(grandmasters, num_months=4)
     if not games:
         print("No games downloaded. Please check your internet connection.")
         return
